@@ -29,6 +29,7 @@ import org.apache.spark.sql.catalyst.expressions.{AttributeReference, DynamicPru
 import org.apache.spark.sql.catalyst.plans.QueryPlan
 import org.apache.spark.sql.connector.catalog.Table
 import org.apache.spark.sql.connector.read.Scan
+import org.apache.spark.sql.execution.InSubqueryExec
 import org.apache.spark.sql.execution.datasources.v2.BatchScanExec
 import org.apache.spark.sql.execution.metric.SQLMetrics
 import org.apache.spark.sql.types.{ArrayType, DataType, StructType}
@@ -71,6 +72,42 @@ case class IcebergScanTransformer(
 
   protected[this] def supportsBatchScan(scan: Scan): Boolean = {
     IcebergScanTransformer.supportsBatchScan(scan)
+  }
+
+  @transient private var runtimeScanFilters: Option[Seq[Expression]] = None
+
+  /**
+   * The runtime filters the Iceberg scan keeps for skipping row groups, as filters of the native
+   * scan. Empty until the subqueries of all runtime filters have run: before that the scan has not
+   * been filtered, and asking it for its partitions would plan them without the filters.
+   */
+  override def scanFilters: Seq[Expression] = {
+    if (!IcebergRuntimeFilters.enabled) {
+      return Nil
+    }
+    val subqueries =
+      runtimeFilters.collect { case DynamicPruningExpression(in: InSubqueryExec) => in }
+    if (subqueries.isEmpty || !subqueries.forall(_.values().isDefined)) {
+      return Nil
+    }
+    synchronized {
+      if (runtimeScanFilters.isEmpty) {
+        // hands the runtime filters to the scan
+        finalPartitions
+        val converted = IcebergRuntimeFilters
+          .rowGroupFilter(scan)
+          .map(IcebergRuntimeFilters.convert(_, output, IcebergRuntimeFilters.maxInValues))
+          .getOrElse(Nil)
+          .filter(BackendsApiManager.getSparkPlanExecApiInstance.isSupportedScanFilter(_, this))
+        if (converted.nonEmpty) {
+          logInfo(
+            s"Runtime filters of ${table.name()} given to the native scan on " +
+              converted.flatMap(_.references.map(_.name)).distinct.mkString(", "))
+        }
+        runtimeScanFilters = Some(converted)
+      }
+      runtimeScanFilters.get
+    }
   }
 
   override def doValidateInternal(): ValidationResult = {
