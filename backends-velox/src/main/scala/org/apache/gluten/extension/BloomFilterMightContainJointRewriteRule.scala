@@ -26,7 +26,8 @@ import org.apache.spark.sql.catalyst.expressions.aggregate.{AggregateExpression,
 import org.apache.spark.sql.catalyst.plans.logical.{Aggregate, LogicalPlan}
 import org.apache.spark.sql.catalyst.rules.Rule
 import org.apache.spark.sql.catalyst.trees.TreeNodeTag
-import org.apache.spark.sql.execution.SparkPlan
+import org.apache.spark.sql.execution.{BaseSubqueryExec, ScalarSubquery => ExecScalarSubquery, SparkPlan, SubqueryExec}
+import org.apache.spark.sql.execution.adaptive.AdaptiveSparkPlanExec
 import org.apache.spark.sql.types.{ByteType, DataType, IntegerType, LongType, ShortType}
 
 case class BloomFilterMightContainJointRewriteRule(
@@ -39,11 +40,30 @@ case class BloomFilterMightContainJointRewriteRule(
     if (isBloomFilterStatFunction || !GlutenConfig.get.enableNativeBloomFilter) {
       return plan
     }
-    val out = plan.transformWithSubqueries {
-      case p =>
-        applyForNode(p)
-    }
-    out
+    rewritePlan(plan)
+  }
+
+  // Unwrap AdaptiveSparkPlanExec (including isSubquery wrappers) so the rewrite can reach the
+  // inner plan and the plans of scalar subqueries compiled by AQE.
+  private def rewritePlan(plan: SparkPlan): SparkPlan = plan match {
+    case aqe: AdaptiveSparkPlanExec =>
+      aqe.copy(inputPlan = rewritePlan(aqe.inputPlan))
+    case other =>
+      other.transformWithSubqueries {
+        case p => applyForNode(p)
+      }
+  }
+
+  private def unwrapSubqueryExpr(expr: Expression): Expression = expr match {
+    case sq: ExecScalarSubquery =>
+      sq.withNewPlan(unwrapSubqueryPlan(sq.plan))
+    case other => other
+  }
+
+  private def unwrapSubqueryPlan(plan: BaseSubqueryExec): BaseSubqueryExec = plan match {
+    case se: SubqueryExec =>
+      se.copy(child = rewritePlan(se.child))
+    case other => other
   }
 
   private def replaceBloomFilterAggregate[T](
@@ -81,8 +101,9 @@ case class BloomFilterMightContainJointRewriteRule(
   private def applyForNode(p: SparkPlan) = {
     p.transformExpressions {
       case e =>
+        val e1 = unwrapSubqueryExpr(e)
         replaceMightContain(
-          replaceBloomFilterAggregate(e, VeloxBloomFilterAggregate.apply),
+          replaceBloomFilterAggregate(e1, VeloxBloomFilterAggregate.apply),
           VeloxBloomFilterMightContain.apply)
     }
   }
