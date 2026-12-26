@@ -21,6 +21,7 @@ import org.apache.gluten.metrics.{GlutenTimeMetric, IMetrics}
 import org.apache.gluten.substrait.rel.SplitInfo
 
 import org.apache.spark.{Partition, SparkContext, SparkException, TaskContext}
+import org.apache.spark.broadcast.Broadcast
 import org.apache.spark.rdd.RDD
 import org.apache.spark.sql.connector.read.InputPartition
 import org.apache.spark.sql.execution.metric.SQLMetric
@@ -35,11 +36,19 @@ trait BaseGlutenPartition extends Partition with InputPartition {
 
 case class GlutenPartition(
     index: Int,
-    plan: Array[Byte],
+    private val planOrBroadcast: AnyRef,
     splitInfos: Array[SplitInfo] = Array.empty[SplitInfo],
     files: Array[String] =
       Array.empty[String] // touched files, for implementing UDF input_file_name
 ) extends BaseGlutenPartition {
+
+  override def plan: Array[Byte] = planOrBroadcast match {
+    case bytes: Array[Byte] => bytes
+    case broadcast: Broadcast[_] => broadcast.value.asInstanceOf[Array[Byte]]
+    case other =>
+      throw new IllegalStateException(
+        s"Unsupported plan payload type: ${other.getClass.getName}")
+  }
 
   override def preferredLocations(): Array[String] =
     splitInfos.flatMap(_.preferredLocations().asScala)
