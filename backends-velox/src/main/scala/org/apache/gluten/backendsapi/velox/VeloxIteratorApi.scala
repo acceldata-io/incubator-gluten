@@ -33,6 +33,7 @@ import org.apache.gluten.vectorized._
 import org.apache.spark.{Partition, SparkConf, TaskContext}
 import org.apache.spark.internal.Logging
 import org.apache.spark.softaffinity.SoftAffinity
+import org.apache.spark.sql.SparkSession
 import org.apache.spark.sql.catalyst.catalog.ExternalCatalogUtils
 import org.apache.spark.sql.catalyst.util.{DateFormatter, TimestampFormatter}
 import org.apache.spark.sql.execution.datasources.{FilePartition, PartitionedFile}
@@ -164,12 +165,18 @@ class VeloxIteratorApi extends IteratorApi with Logging {
       leaves: Seq[LeafTransformSupport]): Seq[BaseGlutenPartition] = {
     // Only serialize plan once, save lots time when plan is complex.
     val planByteArray = wsCtx.root.toProtobuf.toByteArray
+    // Broadcast the serialized plan once per stage so that a large plan payload (e.g. injected
+    // runtime Bloom filter literals) is not embedded in every task binary; partitions only
+    // carry the small broadcast handle and resolve the plan bytes on the executor lazily.
+    val planRef: AnyRef = SparkSession.getActiveSession
+      .map(_.sparkContext.broadcast(planByteArray))
+      .getOrElse(planByteArray)
 
     splitInfos.zipWithIndex.map {
       case (splitInfos, index) =>
         GlutenPartition(
           index,
-          planByteArray,
+          planRef,
           splitInfos.toArray
         )
     }
