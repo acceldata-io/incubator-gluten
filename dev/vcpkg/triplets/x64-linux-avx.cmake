@@ -32,3 +32,10 @@ endif()
 if("${PORT}" STREQUAL "openssl" AND "$ENV{VCPKG_DYNAMIC_OPENSSL}" STREQUAL "ON")
     set(VCPKG_LIBRARY_LINKAGE dynamic)
 endif()
+# boost-math compiles its tr1/c99 libraries without the vcpkg include directory on the
+# command line, so on hosts that also have a system Boost (e.g. boost-devel 1.66 on EL8)
+# <boost/config.hpp> resolves to the old system copy and the build fails. Search the
+# vcpkg-installed headers first.
+if("${PORT}" STREQUAL "boost-math")
+    set(VCPKG_CXX_FLAGS "${VCPKG_CXX_FLAGS} -isystem ${CMAKE_CURRENT_LIST_DIR}/../vcpkg_installed/x64-linux-avx/include")
+endif()
