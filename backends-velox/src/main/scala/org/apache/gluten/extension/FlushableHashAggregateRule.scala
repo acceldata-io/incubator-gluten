@@ -92,7 +92,16 @@ case class FlushableHashAggregateRule(session: SparkSession) extends Rule[SparkP
       )
     }
 
+    // An aggregate without functions (a DISTINCT, or a GROUP BY of keys only) has no modes to tell
+    // its partial step from its final one. Its final step is the one Spark planned with a required
+    // distribution on the grouping keys: it must output every group once, so it cannot flush.
+    def isFinalGroupingOnlyAgg(agg: HashAggregateExecTransformer): Boolean = {
+      agg.aggregateExpressions.isEmpty && agg.requiredChildDistributionExpressions.isDefined
+    }
+
     def transformDown: SparkPlan => SparkPlan = {
+      case agg: HashAggregateExecTransformer if isFinalGroupingOnlyAgg(agg) =>
+        agg
       case agg: RegularHashAggregateExecTransformer
           if !agg.aggregateExpressions.forall(p => p.mode == Partial || p.mode == PartialMerge) =>
         // Not an intermediate agg. Skip.
