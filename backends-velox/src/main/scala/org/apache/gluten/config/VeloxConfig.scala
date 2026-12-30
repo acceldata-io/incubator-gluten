@@ -95,6 +95,12 @@ class VeloxConfig(conf: SQLConf) extends GlutenConfig(conf) {
 
   def enableRewriteUnboundedWindow: Boolean = getConf(ENABLE_REWRITE_UNBOUNDED_WINDOW)
 
+  def enableMergeScalarAggregateScans: Boolean =
+    getConf(MERGE_SCALAR_AGGREGATE_SCANS_ENABLED)
+
+  def mergeScalarAggregateScansMaxFilters: Int =
+    getConf(MERGE_SCALAR_AGGREGATE_SCANS_MAX_FILTERS)
+
   def enableEnhancedFeatures(): Boolean = ConfigJniWrapper.isEnhancedFeaturesEnabled &&
     getConf(ENABLE_ENHANCED_FEATURES)
 
@@ -992,6 +998,23 @@ object VeloxConfig extends ConfigRegistry {
         " to avoid OOM.")
       .booleanConf
       .createWithDefault(false)
+
+  val MERGE_SCALAR_AGGREGATE_SCANS_ENABLED =
+    buildConf("spark.gluten.sql.columnar.backend.velox.mergeScalarAggregateScans.enabled")
+      .doc(
+        "When true, aggregates without GROUP BY that read the same file tables under different " +
+          "filters are merged, so the tables are scanned once. This applies to uncorrelated " +
+          "scalar subqueries and to cross-joined subqueries in FROM.")
+      .booleanConf
+      .createWithDefault(false)
+
+  val MERGE_SCALAR_AGGREGATE_SCANS_MAX_FILTERS =
+    buildConf("spark.gluten.sql.columnar.backend.velox.mergeScalarAggregateScans.maxFilters")
+      .doc(
+        "Do not merge aggregates when they have more different filters than this value.")
+      .intConf
+      .checkValue(_ >= 2, "The maximum number of filters must be at least 2.")
+      .createWithDefault(16)
 
   val ENABLE_ENHANCED_FEATURES =
     buildConf("spark.gluten.sql.enable.enhancedFeatures")
