@@ -806,15 +806,16 @@ object VeloxConfig extends ConfigRegistry {
   val MERGE_SCALAR_AGGREGATE_SCANS_ENABLED =
     buildConf("spark.gluten.sql.columnar.backend.velox.mergeScalarAggregateScans.enabled")
       .doc(
-        "When true, uncorrelated scalar subqueries that aggregate the same file table under " +
-          "different filters are merged, so the table is scanned once.")
+        "When true, aggregates without GROUP BY that read the same file tables under different " +
+          "filters are merged, so the tables are scanned once. This applies to uncorrelated " +
+          "scalar subqueries and to cross-joined subqueries in FROM.")
       .booleanConf
       .createWithDefault(false)
 
   val MERGE_SCALAR_AGGREGATE_SCANS_MAX_FILTERS =
     buildConf("spark.gluten.sql.columnar.backend.velox.mergeScalarAggregateScans.maxFilters")
       .doc(
-        "Do not merge scalar subqueries when they have more different filters than this value.")
+        "Do not merge aggregates when they have more different filters than this value.")
       .intConf
       .checkValue(_ >= 2, "The maximum number of filters must be at least 2.")
       .createWithDefault(16)

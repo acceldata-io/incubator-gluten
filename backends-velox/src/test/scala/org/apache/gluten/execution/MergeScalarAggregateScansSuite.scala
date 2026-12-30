@@ -81,26 +81,118 @@ class MergeScalarAggregateScansSuite
   test("empty, overlapping and missing filters") {
     check(
       s"""SELECT (SELECT count(*) FROM lineitem WHERE l_quantity > 1000),
-        |  (SELECT avg(l_tax) FROM lineitem WHERE l_quantity > 1000),
-        |  (SELECT sum(l_tax) FROM lineitem WHERE l_quantity < 30),
-        |  (SELECT sum(l_tax) FROM lineitem WHERE l_quantity > 20),
-        |  (SELECT count(*) FROM lineitem)
-        |$outer""".stripMargin,
+         |  (SELECT avg(l_tax) FROM lineitem WHERE l_quantity > 1000),
+         |  (SELECT sum(l_tax) FROM lineitem WHERE l_quantity < 30),
+         |  (SELECT sum(l_tax) FROM lineitem WHERE l_quantity > 20),
+         |  (SELECT count(*) FROM lineitem)
+         |$outer""".stripMargin,
       1
     )
   }
 
   test("subqueries that are not safe to merge are left alone") {
+    // Distinct aggregates over different columns would each add a copy of every row.
     check(
       s"""SELECT (SELECT count(DISTINCT l_suppkey) FROM lineitem WHERE l_quantity < 10),
-        |  (SELECT sum(l_tax) FROM lineitem WHERE l_quantity > 40)
-        |$outer""".stripMargin,
-      2)
+         |  (SELECT count(DISTINCT l_partkey) FROM lineitem WHERE l_quantity > 40)
+         |$outer""".stripMargin,
+      2
+    )
     check(
       s"""SELECT (SELECT sum(l_tax / l_discount) FROM lineitem WHERE l_discount <> 0),
-        |  (SELECT sum(l_tax) FROM lineitem WHERE l_quantity > 40)
-        |$outer""".stripMargin,
-      2)
+         |  (SELECT sum(l_tax) FROM lineitem WHERE l_quantity > 40)
+         |$outer""".stripMargin,
+      2
+    )
+  }
+
+  test("distinct aggregates over the same column are merged") {
+    check(
+      s"""SELECT (SELECT count(DISTINCT l_suppkey) FROM lineitem WHERE l_quantity < 10),
+         |  (SELECT count(DISTINCT l_suppkey) FROM lineitem WHERE l_quantity > 40),
+         |  (SELECT sum(l_tax) FROM lineitem WHERE l_quantity > 40)
+         |$outer""".stripMargin,
+      1
+    )
+  }
+
+  // The same shape as TPC-DS q28.
+  test("cross-joined aggregates are merged into one scan") {
+    def branch(i: Int, lo: Int, hi: Int): String =
+      s"""(SELECT avg(l_extendedprice) p$i, count(l_extendedprice) c$i,
+         |  count(DISTINCT l_extendedprice) d$i
+         |FROM lineitem
+         |WHERE l_quantity BETWEEN $lo AND $hi AND (l_discount < 0.05 OR l_tax > 0.0$i)) b$i
+         |""".stripMargin
+    check(
+      (0 until 4).map(i => branch(i, i * 10 + 1, i * 10 + 10)).mkString("SELECT * FROM ", ", ", ""),
+      1)
+  }
+
+  test("cross-joined aggregates keep their column order next to other inputs") {
+    check(
+      """SELECT * FROM
+        |  (SELECT count(*) a FROM lineitem WHERE l_quantity < 10) s1,
+        |  (SELECT count(*) r, max(r_regionkey) m FROM region) s2,
+        |  (SELECT sum(l_tax) b FROM lineitem WHERE l_quantity > 40) s3,
+        |  (SELECT count(*) c FROM lineitem WHERE l_quantity > 1000) s4
+        |""".stripMargin,
+      1
+    )
+    // The same input for every aggregate. No filter flags are needed.
+    check(
+      """SELECT * FROM
+        |  (SELECT count(*) a FROM lineitem WHERE l_quantity < 10) s1,
+        |  (SELECT sum(l_tax) b FROM lineitem WHERE l_quantity < 10) s2
+        |""".stripMargin,
+      1
+    )
+  }
+
+  // The same shape as TPC-DS q88.
+  test("aggregates over the same joins with different filters are merged") {
+    def branch(i: Int, priority: String): String =
+      s"""(SELECT count(*) c$i FROM lineitem, orders, supplier
+         |WHERE l_orderkey = o_orderkey AND l_suppkey = s_suppkey AND s_nationkey < 20
+         |  AND o_orderpriority = '$priority' AND o_totalprice > ${i * 1000}) s$i
+         |""".stripMargin
+    val priorities = Seq("1-URGENT", "2-HIGH", "3-MEDIUM", "4-NOT SPECIFIED")
+    check(
+      priorities.zipWithIndex
+        .map { case (p, i) => branch(i, p) }
+        .mkString("SELECT * FROM ", ", ", ""),
+      1)
+    // Scalar subqueries over the same joins.
+    check(
+      s"""SELECT
+         |  (SELECT count(*) FROM lineitem, orders
+         |   WHERE l_orderkey = o_orderkey AND o_orderpriority = '1-URGENT'),
+         |  (SELECT avg(l_tax) FROM lineitem, orders
+         |   WHERE l_orderkey = o_orderkey AND o_orderpriority = '5-LOW' AND l_quantity > 10)
+         |$outer""".stripMargin,
+      1
+    )
+  }
+
+  test("cross-joined aggregates that differ in more than filters are left alone") {
+    // Different joins.
+    check(
+      """SELECT * FROM
+        |  (SELECT count(*) a FROM lineitem, orders
+        |   WHERE l_orderkey = o_orderkey AND o_totalprice > 1000) s1,
+        |  (SELECT count(*) b FROM lineitem, supplier
+        |   WHERE l_suppkey = s_suppkey AND s_nationkey < 20) s2
+        |""".stripMargin,
+      2
+    )
+    // Not a cross join.
+    check(
+      """SELECT * FROM
+        |  (SELECT count(*) a FROM lineitem WHERE l_quantity < 10) s1
+        |  JOIN (SELECT count(*) b FROM lineitem WHERE l_quantity > 40) s2 ON a < b
+        |""".stripMargin,
+      2
+    )
   }
 
   test("maxFilters and the enabled flag") {
